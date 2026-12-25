@@ -1,3 +1,33 @@
+"""Offline Synthetic Data Generator for the E-Commerce Clickstream Lakehouse.
+
+This utility script acts as an offline data simulator representing upstream
+enterprise systems (ERP and Digital Ad Platforms) that are not included in the
+raw Hugging Face clickstream dataset. It scans the raw clickstream Parquet
+files in read-only, memory-safe mode to derive referentially consistent product
+IDs, realistic selling price benchmarks, and daily category revenue, then
+generates synthetic raw source files ready for ingestion into Databricks Unity
+Catalog Volumes.
+
+Architecture Role:
+    - Runs once offline prior to Databricks pipeline execution.
+    - Does NOT modify or pre-transform the raw clickstream Parquet files
+      (preserving Bronze as the immutable Single Source of Truth).
+    - Produces isolated initial-load (Batch 1) and incremental-load (Batch 2)
+      extracts to validate Auto Loader incremental ingestion, SCD Type 2
+      history tracking, and MERGE idempotency.
+
+Expected Input Directory:
+    <BASE_DIR>/clickstream_events/0000.parquet ... 0009.parquet
+
+Generated Outputs:
+    - <BASE_DIR>/generated_output/batch_1_initial/product_erp_costs_v1.csv
+    - <BASE_DIR>/generated_output/batch_1_initial/marketing_spend.json (NDJSON)
+    - <BASE_DIR>/generated_output/batch_2_later/product_erp_costs_v2.csv
+
+Usage:
+    python generate_offline_sources.py
+"""
+
 import json
 import logging
 from pathlib import Path
@@ -6,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 # ---------------------------------------------------------------------------
-# Configuration & Logging
+# Configuration, Paths & Logging
 # ---------------------------------------------------------------------------
 logging.basicConfig(
     level=logging.INFO,
@@ -15,16 +45,20 @@ logging.basicConfig(
 )
 logger = logging.getLogger("offline_data_generator")
 
+# Fixed PRNG seed guarantees deterministic, reproducible synthetic outputs
 SEED = 42
+
 BASE_DIR = Path(__file__).resolve().parent
 PARQUET_DIR = BASE_DIR / "clickstream_events"
 OUTPUT_DIR = BASE_DIR / "generated_output"
 BATCH_1_DIR = OUTPUT_DIR / "batch_1_initial"
 BATCH_2_DIR = OUTPUT_DIR / "batch_2_later"
 
+# Partition files into Batch 1 (initial backfill) and Batch 2 (incremental delta)
 BATCH_1_FILES = {f"{i:04d}.parquet" for i in range(8)}  # 0000 -> 0007
 BATCH_2_FILES = {"0008.parquet", "0009.parquet"}
 
+# Static vendor catalog used to populate ERP supplier dimensions
 SUPPLIERS = [
     ("SUP-001", "Apex Global Electronics"),
     ("SUP-002", "Nova Home Appliances"),
@@ -43,7 +77,9 @@ SUPPLIERS = [
     ("SUP-015", "Evergreen Kids & Toys"),
 ]
 
-# Channel profiles: (budget_share, avg_cpm_usd, ctr_low, ctr_high)
+# Ad channel performance profiles:
+#   channel_name: (budget_share, avg_cpm_usd, ctr_lower_bound, ctr_upper_bound)
+# Budget shares sum to 1.00 across all 4 channels.
 CHANNELS = {
     "Google_Ads":      (0.40, 12.0, 0.025, 0.055),
     "Meta_Ads":        (0.32,  9.5, 0.015, 0.035),
@@ -52,14 +88,37 @@ CHANNELS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Core Extraction & Generation Functions
+# ---------------------------------------------------------------------------
 def extract_aggregates_from_parquet(parquet_dir: Path):
-    """
-    Scan all 10 Parquet files sequentially using column pruning to keep RAM usage low.
+    """Scan raw Parquet files sequentially to extract referential product and revenue benchmarks.
+
+    Uses columnar projection (column pruning) and file-by-file pre-aggregation
+    so ~36.6M rows can be scanned safely on a 16 GB RAM workstation without
+    loading the full dataset into memory at once. All intermediate metrics are
+    ephemeral and used solely to calibrate realistic synthetic ERP costs and
+    ad budgets.
+
+    Args:
+        parquet_dir (Path): Directory containing the raw clickstream `.parquet`
+            files (`0000.parquet` through `0009.parquet`).
+
     Returns:
-      - batch1_products: DataFrame [product_id, avg_price] seen in 0000-0007
-      - batch2_only_products: DataFrame [product_id, avg_price] seen ONLY in 0008-0009
-      - daily_cat_revenue: DataFrame [event_date, main_category, total_revenue]
-      - batch2_min_date: str (YYYY-MM-DD) for realistic v2 effective_date
+        tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str]: A 4-element tuple:
+            - batch1_products (pd.DataFrame): Unique SKUs observed in Batch 1
+              (`0000`–`0007`) with columns `["product_id", "avg_price"]`.
+            - batch2_only_products (pd.DataFrame): Brand-new SKUs appearing
+              exclusively in Batch 2 (`0008`–`0009`) with columns
+              `["product_id", "avg_price"]`.
+            - daily_cat_revenue (pd.DataFrame): Real daily purchase revenue per
+              known top-level category with columns
+              `["event_date", "main_category", "total_revenue"]`.
+            - batch2_min_date (str): Earliest `YYYY-MM-DD` event date found in
+              Batch 2 files, used as the `effective_date` for `erp_v2`.
+
+    Raises:
+        FileNotFoundError: If no `.parquet` files exist in `parquet_dir`.
     """
     parquet_files = sorted(parquet_dir.glob("*.parquet"))
     if not parquet_files:
@@ -67,6 +126,7 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
 
     logger.info("Found %d parquet files. Starting memory-safe scan...", len(parquet_files))
 
+    # Read only the 5 columns required for benchmarking to minimize memory footprint
     needed_cols = ["event_time", "event_type", "product_id", "category_code", "price"]
 
     b1_prod_parts = []
@@ -78,7 +138,7 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
         logger.info("Processing %s ...", pf.name)
         df = pd.read_parquet(pf, columns=needed_cols)
 
-        # 1. Fast date extraction (avoid parsing 3.6M timestamps per file if string)
+        # Slice YYYY-MM-DD directly when string-typed to avoid parsing 3.6M timestamps per file
         if pd.api.types.is_datetime64_any_dtype(df["event_time"]):
             event_dates = df["event_time"].dt.strftime("%Y-%m-%d")
         else:
@@ -87,7 +147,7 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
         if pf.name in BATCH_2_FILES:
             batch2_dates.append(event_dates.min())
 
-        # 2. Extract main_category (first segment before '.')
+        # Derive top-level category (segment before first '.') to match Silver layer logic
         main_cat = (
             df["category_code"]
             .fillna("unknown")
@@ -97,7 +157,7 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
             .replace({"": "unknown", "None": "unknown", "nan": "unknown"})
         )
 
-        # 3. Pre-aggregate product prices (valid positive prices only)
+        # Compute partial sum/count per file so exact global averages can be combined later
         valid_price_mask = df["price"].notna() & (df["price"] > 0) & df["product_id"].notna()
         prod_agg = (
             df.loc[valid_price_mask, ["product_id", "price"]]
@@ -110,7 +170,8 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
         else:
             b2_prod_parts.append(prod_agg)
 
-        # 4. Pre-aggregate daily revenue per main_category (exclude 'unknown' for ad spend)
+        # Exclude 'unknown' category from ad spend simulation; preserves a real LEFT JOIN
+        # test case in the Gold layer for uncategorized product sales
         df_rev = pd.DataFrame({
             "event_date": event_dates,
             "main_category": main_cat,
@@ -127,10 +188,10 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
         )
         rev_parts.append(rev_agg)
 
-        # Explicitly release memory before next file
+        # Explicitly free per-file DataFrames before loading the next partition
         del df, df_rev, event_dates, main_cat, prod_agg, rev_agg
 
-    # Combine Batch 1 products
+    # Consolidate Batch 1 product price averages across files 0000-0007
     b1_all = (
         pd.concat(b1_prod_parts, ignore_index=True)
         .groupby("product_id", as_index=False)
@@ -139,7 +200,7 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
     b1_all["avg_price"] = b1_all["price_sum"] / b1_all["price_cnt"]
     batch1_products = b1_all[["product_id", "avg_price"]].copy()
 
-    # Combine Batch 2 products and isolate brand-new SKUs not present in Batch 1
+    # Consolidate Batch 2 products and isolate net-new SKUs absent from Batch 1
     if b2_prod_parts:
         b2_all = (
             pd.concat(b2_prod_parts, ignore_index=True)
@@ -154,7 +215,7 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
     else:
         batch2_only_products = pd.DataFrame(columns=["product_id", "avg_price"])
 
-    # Combine daily category revenue
+    # Consolidate daily category revenue across all 10 Parquet files
     daily_cat_revenue = (
         pd.concat(rev_parts, ignore_index=True)
         .groupby(["event_date", "main_category"], as_index=False)
@@ -176,11 +237,29 @@ def extract_aggregates_from_parquet(parquet_dir: Path):
 
 
 def build_erp_dataframe(products_df: pd.DataFrame, effective_date: str, rng: np.random.Generator) -> pd.DataFrame:
-    """Assign deterministic suppliers and realistic unit costs (55%-78% of avg selling price)."""
+    """Build a synthetic ERP product cost table calibrated to observed selling prices.
+
+    Assigns each SKU a supplier and sets `unit_cost_usd` between 55% and 78% of
+    its average selling price (floored at $0.50) so downstream Gold-layer gross
+    profit margins remain commercially realistic.
+
+    Args:
+        products_df (pd.DataFrame): Input product benchmarks containing columns
+            `["product_id", "avg_price"]`.
+        effective_date (str): Cost validity start date in `YYYY-MM-DD` format.
+        rng (np.random.Generator): Seeded NumPy random generator for
+            reproducible supplier and cost sampling.
+
+    Returns:
+        pd.DataFrame: ERP cost records with columns:
+            `["product_id", "supplier_id", "supplier_name", "unit_cost_usd",
+            "currency", "effective_date"]`.
+    """
     n = len(products_df)
     supplier_indices = rng.integers(0, len(SUPPLIERS), size=n)
     cost_ratios = rng.uniform(0.55, 0.78, size=n)
 
+    # Apply realistic COGS ratio and enforce a $0.50 floor to prevent zero-cost anomalies
     unit_costs = np.round(products_df["avg_price"].to_numpy() * cost_ratios, 2)
     unit_costs = np.clip(unit_costs, 0.50, None)
 
@@ -200,16 +279,35 @@ def generate_erp_files(
     batch2_effective_date: str,
     rng: np.random.Generator,
 ):
-    """
-    Generate:
-      - product_erp_costs_v1.csv (Batch 1 initial load)
-      - product_erp_costs_v2.csv (Batch 2 incremental: 15% changed + 5% unchanged + new SKUs)
+    """Generate Batch 1 (initial) and Batch 2 (incremental delta) ERP CSV extracts.
+
+    Writes two CSV files designed to exercise all three Delta MERGE paths for
+    SCD Type 2 on `gold.dim_products`:
+      1. `product_erp_costs_v1.csv`: Full initial load for all Batch 1 SKUs.
+      2. `product_erp_costs_v2.csv`: Incremental extract combining:
+         - 15% of v1 SKUs with changed `unit_cost_usd` (expires old version &
+           inserts new current version).
+         - 5% of v1 SKUs with identical business attributes but a newer
+           `effective_date` (validates SCD Type 2 idempotency / no-op behavior).
+         - 100% of net-new Batch 2 SKUs (validates pure INSERT path).
+
+    Args:
+        batch1_products (pd.DataFrame): Batch 1 SKU benchmarks
+            `["product_id", "avg_price"]`.
+        batch2_only_products (pd.DataFrame): Net-new Batch 2 SKU benchmarks
+            `["product_id", "avg_price"]`.
+        batch2_effective_date (str): Effective date (`YYYY-MM-DD`) stamped on
+            all `product_erp_costs_v2.csv` records.
+        rng (np.random.Generator): Seeded NumPy random generator.
+
+    Returns:
+        None: Writes CSV outputs to `BATCH_1_DIR` and `BATCH_2_DIR`.
     """
     logger.info("Generating ERP cost files (v1 & v2)...")
 
     erp_v1 = build_erp_dataframe(batch1_products, effective_date="2019-10-01", rng=rng)
 
-    # Sample 20% of v1 products without replacement: 15% changed + 5% unchanged
+    # Sample 20% of v1 SKUs without replacement so changed (15%) and unchanged (5%) sets are disjoint
     n_v1 = len(erp_v1)
     n_changed = int(round(n_v1 * 0.15))
     n_unchanged = int(round(n_v1 * 0.05))
@@ -218,25 +316,25 @@ def generate_erp_files(
     changed_idx = sampled_idx[:n_changed]
     unchanged_idx = sampled_idx[n_changed:]
 
-    # 1. Changed records (15%): adjust unit_cost_usd by +-5% to +-18%
+    # Cohort 1 (15%): Shift unit_cost_usd by +-5% to +-18% to trigger SCD Type 2 versioning
     changed_df = erp_v1.iloc[changed_idx].copy()
     directions = rng.choice([-1.0, 1.0], size=n_changed)
     pct_delta = rng.uniform(0.05, 0.18, size=n_changed)
     new_costs = np.round(changed_df["unit_cost_usd"].to_numpy() * (1.0 + directions * pct_delta), 2)
     new_costs = np.clip(new_costs, 0.50, None)
 
-    # Guarantee the new cost strictly differs from old cost after rounding
+    # Guarantee strict inequality after 2-decimal rounding for low-priced items
     same_mask = new_costs == changed_df["unit_cost_usd"].to_numpy()
     new_costs = np.where(same_mask, np.round(changed_df["unit_cost_usd"].to_numpy() + 0.50, 2), new_costs)
 
     changed_df["unit_cost_usd"] = new_costs
     changed_df["effective_date"] = batch2_effective_date
 
-    # 2. Unchanged records (5%): identical business attributes, new extract date (tests SCD2 Idempotency)
+    # Cohort 2 (5%): Preserve business attributes with a newer extract date to test MERGE idempotency
     unchanged_df = erp_v1.iloc[unchanged_idx].copy()
     unchanged_df["effective_date"] = batch2_effective_date
 
-    # 3. Brand-new SKUs from Batch 2 (tests pure INSERT path in MERGE)
+    # Cohort 3: Net-new SKUs discovered in Batch 2 to test pure INSERT handling
     parts_v2 = [changed_df, unchanged_df]
     if not batch2_only_products.empty:
         new_skus_df = build_erp_dataframe(
@@ -246,9 +344,10 @@ def generate_erp_files(
     else:
         new_skus_df = pd.DataFrame()
 
+    # Shuffle v2 records to mirror an unsorted real-world ERP delta feed
     erp_v2 = (
         pd.concat(parts_v2, ignore_index=True)
-        .sample(frac=1.0, random_state=SEED)  # Shuffle rows like a real ERP delta extract
+        .sample(frac=1.0, random_state=SEED)
         .reset_index(drop=True)
     )
 
@@ -270,26 +369,38 @@ def generate_erp_files(
 
 
 def generate_marketing_spend_jsonl(daily_cat_revenue: pd.DataFrame, rng: np.random.Generator):
-    """
-    Generate marketing_spend.json in JSON Lines (NDJSON) format.
-    Spend is scaled proportionally to real daily category revenue so ROAS values are realistic.
+    """Generate daily channel-level ad spend in JSON Lines (NDJSON) format.
+
+    Outputs one JSON object per line (splittable NDJSON) for optimal parallel
+    ingestion with Databricks Auto Loader. Daily category budgets are scaled to
+    14%–22% of observed category revenue so downstream blended ROAS lands in a
+    realistic ~4.5x–7x range, and funnel metrics satisfy `1 <= clicks <= impressions`.
+
+    Args:
+        daily_cat_revenue (pd.DataFrame): Daily purchase revenue per known
+            category with columns `["event_date", "main_category", "total_revenue"]`.
+        rng (np.random.Generator): Seeded NumPy random generator.
+
+    Returns:
+        None: Writes `marketing_spend.json` (NDJSON) to `BATCH_1_DIR`.
     """
     logger.info("Generating marketing_spend.json (JSON Lines)...")
 
     records = []
     for row in daily_cat_revenue.itertuples(index=False):
-        # Target total ad spend ~14%-22% of daily category revenue (implies ~4.5x-7x blended ROAS)
+        # Allocate 14%-22% of real category revenue as daily ad budget (~4.5x-7x blended ROAS)
         if row.total_revenue > 0:
             daily_budget = row.total_revenue * rng.uniform(0.14, 0.22)
         else:
             daily_budget = rng.uniform(50.0, 250.0)
 
         for channel, (share, base_cpm, ctr_lo, ctr_hi) in CHANNELS.items():
-            # Add channel-level daily variance (+-20%)
+            # Introduce +-20% daily spend variance per channel with a $10 minimum spend
             spend = round(max(10.0, daily_budget * share * rng.uniform(0.80, 1.20)), 2)
             cpm = base_cpm * rng.uniform(0.85, 1.15)
             impressions = max(100, int(round((spend / cpm) * 1000)))
             ctr = rng.uniform(ctr_lo, ctr_hi)
+            # Clamp clicks so CTR never exceeds 100%
             clicks = max(1, min(impressions, int(round(impressions * ctr))))
 
             records.append({
@@ -310,6 +421,15 @@ def generate_marketing_spend_jsonl(daily_cat_revenue: pd.DataFrame, rng: np.rand
 
 
 def main():
+    """Orchestrate output directory creation, Parquet scanning, and synthetic file generation.
+
+    Initializes the deterministic random generator, scans all raw clickstream
+    Parquet partitions, and writes the ERP cost CSVs (v1 & v2) and marketing
+    spend NDJSON file to their respective batch output folders.
+
+    Returns:
+        None
+    """
     BATCH_1_DIR.mkdir(parents=True, exist_ok=True)
     BATCH_2_DIR.mkdir(parents=True, exist_ok=True)
 
