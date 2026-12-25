@@ -218,6 +218,13 @@ tempCodeRunnerFile.py
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+# Local raw & generated datasets (never commit data files)
+*.parquet
+*.csv
+*.json
+landing_zone/
+batch_2_later/
+generated_output/
 
 # Streamlit
 .streamlit/secrets.toml
