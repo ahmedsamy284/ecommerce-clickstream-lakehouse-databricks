@@ -1,0 +1,80 @@
+# ==============================================================================
+# File Name   : pipeline_config.yaml
+# Path        : src/config/pipeline_config.yaml
+# Purpose     : Centralized metadata-driven configuration for the E-Commerce
+#               Clickstream Lakehouse pipeline (Bronze, Silver, and Gold layers).
+#
+# Architecture Role:
+#   - Eliminates hardcoded catalog names, volume paths, and ingestion options
+#     across notebooks (Single Source of Truth).
+#   - Enables a DRY (Don't Repeat Yourself) ingestion loop in 01_bronze_ingestion:
+#     adding a new upstream source only requires appending an entry here.
+#   - Consumed via PyYAML (`yaml.safe_load`) by downstream PySpark notebooks.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Unity Catalog Target Environment
+# ------------------------------------------------------------------------------
+unity_catalog:
+  catalog: workspace
+  schemas:
+    raw_landing: raw_landing
+    bronze: bronze
+    silver: silver
+    gold: gold
+
+# ------------------------------------------------------------------------------
+# 2. Managed Volume Paths
+# ------------------------------------------------------------------------------
+paths:
+  # Isolated subdirectories for raw immutable source files (one folder per source)
+  landing_base: /Volumes/workspace/raw_landing/landing_zone
+
+  # Dedicated volume for Auto Loader checkpoints and schemaLocation metadata
+  meta_base: /Volumes/workspace/raw_landing/autoloader_meta
+
+# ------------------------------------------------------------------------------
+# 3. Bronze Layer Ingestion Definitions (Auto Loader / cloudFiles)
+# ------------------------------------------------------------------------------
+# Each entry maps one raw landing folder to one append-only Bronze Delta table.
+# Note: Boolean Spark options are quoted as strings ("true") to prevent YAML
+# parsers from casting them to native Python booleans where Spark expects strings.
+bronze_sources:
+  # Source 1: High-volume e-commerce clickstream events (~36.6M rows across 10 files)
+  - table_name: clickstream_events
+    source_folder: clickstream_events
+    file_format: parquet
+    extra_options: {}
+
+  # Source 2: Synthetic ERP product unit costs (v1 initial + v2 incremental delta)
+  - table_name: erp_costs
+    source_folder: erp_costs
+    file_format: csv
+    extra_options:
+      header: "true"
+      cloudFiles.inferColumnTypes: "true"
+
+  # Source 3: Daily channel-level ad spend in splittable JSON Lines (NDJSON) format
+  - table_name: marketing_spend
+    source_folder: marketing_spend
+    file_format: json
+    extra_options:
+      cloudFiles.inferColumnTypes: "true"
+
+  # Source 4: Public holidays from Nager.Date API (formatted as a multi-line JSON array)
+  - table_name: holidays
+    source_folder: holidays
+    file_format: json
+    extra_options:
+      multiLine: "true"
+      cloudFiles.inferColumnTypes: "true"
+
+  # Source 5: Daily FX rates from Frankfurter API (nested date-keyed JSON object)
+  # schemaHints forces `rates` into a Map instead of dynamically creating 40+ date columns
+  - table_name: exchange_rates
+    source_folder: exchange_rates
+    file_format: json
+    extra_options:
+      multiLine: "true"
+      cloudFiles.inferColumnTypes: "true"
+      cloudFiles.schemaHints: "rates MAP<STRING, MAP<STRING, DOUBLE>>"
