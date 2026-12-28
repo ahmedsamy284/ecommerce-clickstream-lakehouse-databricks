@@ -1,0 +1,927 @@
+{
+  "datasets": [
+    {
+      "name": "1fec600a",
+      "displayName": "ds_executive_kpis",
+      "queryLines": [
+        "SELECT\r\n",
+        "  SUM(purchases_count) AS total_purchases,\r\n",
+        "  ROUND(SUM(revenue_usd), 2) AS total_revenue_usd,\r\n",
+        "  ROUND(SUM(gross_profit_usd), 2) AS total_gross_profit_usd,\r\n",
+        "  ROUND(SUM(marketing_spend_usd), 2) AS total_marketing_spend_usd,\r\n",
+        "  ROUND(SUM(gross_profit_usd) / NULLIF(SUM(revenue_usd), 0), 2) AS gross_margin_pct,\r\n",
+        "  CONCAT(ROUND(SUM(revenue_usd) / NULLIF(SUM(marketing_spend_usd), 0), 2), 'x') AS blended_roas,\r\n",
+        "  ROUND(SUM(revenue_usd) / NULLIF(SUM(purchases_count), 0), 2) AS avg_order_value_usd\r\n",
+        "FROM workspace.gold.mart_daily_executive_kpis;"
+      ],
+      "catalog": "workspace",
+      "schema": "gold"
+    },
+    {
+      "name": "127c43a7",
+      "displayName": "ds_category_roas",
+      "queryLines": [
+        "SELECT\r\n",
+        "  category_l1,\r\n",
+        "  SUM(purchases_count) AS purchases,\r\n",
+        "  ROUND(SUM(revenue_usd), 2) AS revenue_usd,\r\n",
+        "  ROUND(SUM(gross_profit_usd), 2) AS gross_profit_usd,\r\n",
+        "  ROUND(SUM(marketing_spend_usd), 2) AS marketing_spend_usd,\r\n",
+        "  ROUND(SUM(gross_profit_usd) / NULLIF(SUM(revenue_usd), 0), 2) AS gross_margin_pct,\r\n",
+        "  CASE\r\n",
+        "    WHEN SUM(marketing_spend_usd) > 0\r\n",
+        "      THEN CONCAT(ROUND(SUM(revenue_usd) / SUM(marketing_spend_usd), 2), 'x')\r\n",
+        "    ELSE 'Organic'\r\n",
+        "  END AS roas\r\n",
+        "FROM workspace.gold.mart_daily_executive_kpis\r\n",
+        "GROUP BY category_l1\r\n",
+        "ORDER BY revenue_usd DESC;"
+      ]
+    },
+    {
+      "name": "0510df3d",
+      "displayName": "ds_daily_trends",
+      "queryLines": [
+        "SELECT\r\n",
+        "  event_date,\r\n",
+        "  MAX(is_holiday) AS is_holiday,\r\n",
+        "  SUM(total_events) AS total_events,\r\n",
+        "  SUM(purchases_count) AS purchases,\r\n",
+        "  ROUND(SUM(revenue_usd), 2) AS revenue_usd,\r\n",
+        "  ROUND(SUM(gross_profit_usd), 2) AS gross_profit_usd,\r\n",
+        "  ROUND(SUM(marketing_spend_usd), 2) AS marketing_spend_usd,\r\n",
+        "  ROUND(SUM(gross_profit_usd) / NULLIF(SUM(revenue_usd), 0), 2) AS gross_margin_pct\r\n",
+        "FROM workspace.gold.mart_daily_executive_kpis\r\n",
+        "GROUP BY event_date\r\n",
+        "ORDER BY event_date;"
+      ]
+    },
+    {
+      "name": "849c8549",
+      "displayName": "ds_conversion_funnel",
+      "queryLines": [
+        "SELECT\r\n",
+        "  event_type,\r\n",
+        "  CASE event_type\r\n",
+        "    WHEN 'view' THEN 1\r\n",
+        "    WHEN 'cart' THEN 2\r\n",
+        "    WHEN 'purchase' THEN 3\r\n",
+        "    ELSE 4\r\n",
+        "  END AS funnel_step,\r\n",
+        "  COUNT(*) AS event_count\r\n",
+        "FROM workspace.gold.fact_clickstream_events\r\n",
+        "GROUP BY event_type\r\n",
+        "ORDER BY funnel_step;"
+      ]
+    },
+    {
+      "name": "a6c78266",
+      "displayName": "ds_top_brands",
+      "queryLines": [
+        "SELECT\r\n",
+        "  p.brand,\r\n",
+        "  p.category_l1,\r\n",
+        "  COUNT(*) AS purchases,\r\n",
+        "  ROUND(SUM(f.revenue_usd), 2) AS revenue_usd,\r\n",
+        "  ROUND(SUM(f.gross_profit_usd), 2) AS gross_profit_usd,\r\n",
+        "  ROUND(SUM(f.gross_profit_usd) / NULLIF(SUM(f.revenue_usd), 0), 2) AS gross_margin_pct\r\n",
+        "FROM workspace.gold.fact_clickstream_events f\r\n",
+        "JOIN workspace.gold.dim_product p\r\n",
+        "  ON f.product_sk = p.product_sk\r\n",
+        "WHERE f.event_type = 'purchase'\r\n",
+        "  AND p.brand IS NOT NULL\r\n",
+        "  AND LOWER(p.brand) != 'unknown'\r\n",
+        "GROUP BY p.brand, p.category_l1\r\n",
+        "ORDER BY revenue_usd DESC\r\n",
+        "LIMIT 10;"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "73d4d204",
+      "displayName": "Executive Overview",
+      "layout": [
+        {
+          "widget": {
+            "name": "74c0cdaa",
+            "spec": {
+              "widgetType": "text",
+              "version": 1,
+              "encodings": {
+                "text": {
+                  "lines": [
+                    "# E-Commerce Clickstream Lakehouse — Executive Dashboard\n",
+                    "\n",
+                    "**36.43M Events** | Medallion Architecture • Unity Catalog • Delta Liquid Clustering • SCD Type 2"
+                  ],
+                  "fields": []
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "total-revenue",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1fec600a",
+                  "fields": [
+                    {
+                      "name": "sum(total_revenue_usd)",
+                      "expression": "SUM(`total_revenue_usd`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Total Revenue</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(total_revenue_usd)",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "avg-order-value-aov",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1fec600a",
+                  "fields": [
+                    {
+                      "name": "sum(avg_order_value_usd)",
+                      "expression": "SUM(`avg_order_value_usd`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Avg Order Value (AOV)</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(avg_order_value_usd)",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 8,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "total-purchases",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1fec600a",
+                  "fields": [
+                    {
+                      "name": "sum(total_purchases)",
+                      "expression": "SUM(`total_purchases`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Total Purchases</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(total_purchases)",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "gross-margin",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1fec600a",
+                  "fields": [
+                    {
+                      "name": "gross_margin_pct",
+                      "expression": "`gross_margin_pct`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Gross Margin</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "gross_margin_pct",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "gross-profit",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1fec600a",
+                  "fields": [
+                    {
+                      "name": "sum(total_gross_profit_usd)",
+                      "expression": "SUM(`total_gross_profit_usd`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Gross Profit</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(total_gross_profit_usd)",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "daily-revenue-profit-trend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "0510df3d",
+                  "fields": [
+                    {
+                      "name": "daily(event_date)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_date`)"
+                    },
+                    {
+                      "name": "sum(revenue_usd)",
+                      "expression": "SUM(`revenue_usd`)"
+                    },
+                    {
+                      "name": "sum(gross_profit_usd)",
+                      "expression": "SUM(`gross_profit_usd`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Daily Revenue & Gross Profit Trend</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "area",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_date)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "sum(revenue_usd)"
+                    },
+                    {
+                      "fieldName": "sum(gross_profit_usd)"
+                    }
+                  ],
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "label": {
+                  "show": false
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            },
+            "variables": []
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "category-revenue-profit-marketing-spend",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "127c43a7",
+                  "fields": [
+                    {
+                      "name": "category_l1",
+                      "expression": "`category_l1`"
+                    },
+                    {
+                      "name": "sum(revenue_usd)",
+                      "expression": "SUM(`revenue_usd`)"
+                    },
+                    {
+                      "name": "sum(gross_profit_usd)",
+                      "expression": "SUM(`gross_profit_usd`)"
+                    },
+                    {
+                      "name": "sum(marketing_spend_usd)",
+                      "expression": "SUM(`marketing_spend_usd`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Category Revenue, Profit & Marketing Spend</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "mark": {
+                "layout": "group"
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "category_l1",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "fields": [
+                    {
+                      "fieldName": "sum(revenue_usd)"
+                    },
+                    {
+                      "fieldName": "sum(gross_profit_usd)"
+                    },
+                    {
+                      "fieldName": "sum(marketing_spend_usd)"
+                    }
+                  ],
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 20,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "ecommerce-conversion-funnel",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "849c8549",
+                  "fields": [
+                    {
+                      "name": "sum(event_count)",
+                      "expression": "SUM(`event_count`)"
+                    },
+                    {
+                      "name": "event_type",
+                      "expression": "`event_type`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">E-Commerce Conversion Funnel</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(event_count)",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "event_type",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  }
+                },
+                "label": {
+                  "show": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 20,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "top-10-brands-revenue",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "a6c78266",
+                  "fields": [
+                    {
+                      "name": "category_l1",
+                      "expression": "`category_l1`"
+                    },
+                    {
+                      "name": "sum(revenue_usd)",
+                      "expression": "SUM(`revenue_usd`)"
+                    },
+                    {
+                      "name": "brand",
+                      "expression": "`brand`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Top 10 Brands by Revenue</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "sum(revenue_usd)",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "USD",
+                    "abbreviation": "compact",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  },
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "y": {
+                  "fieldName": "brand",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "category_l1",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "label": {
+                  "show": false,
+                  "showTotal": true
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 26,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "category-performance-roas-breakdown",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "127c43a7",
+                  "fields": [
+                    {
+                      "name": "category_l1",
+                      "expression": "`category_l1`"
+                    },
+                    {
+                      "name": "purchases",
+                      "expression": "`purchases`"
+                    },
+                    {
+                      "name": "revenue_usd",
+                      "expression": "`revenue_usd`"
+                    },
+                    {
+                      "name": "gross_profit_usd",
+                      "expression": "`gross_profit_usd`"
+                    },
+                    {
+                      "name": "marketing_spend_usd",
+                      "expression": "`marketing_spend_usd`"
+                    },
+                    {
+                      "name": "gross_margin_pct",
+                      "expression": "`gross_margin_pct`"
+                    },
+                    {
+                      "name": "roas",
+                      "expression": "`roas`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Category Performance & ROAS Breakdown</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "category_l1",
+                    "displayName": "Category"
+                  },
+                  {
+                    "fieldName": "purchases",
+                    "format": {
+                      "type": "number-plain",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "contentAlignment": "left",
+                    "displayName": "Orders"
+                  },
+                  {
+                    "fieldName": "revenue_usd",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "USD",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "contentAlignment": "left",
+                    "displayName": "Revenue"
+                  },
+                  {
+                    "fieldName": "gross_profit_usd",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "USD",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "contentAlignment": "left",
+                    "displayName": "Profit"
+                  },
+                  {
+                    "fieldName": "marketing_spend_usd",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "USD",
+                      "abbreviation": "compact",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "contentAlignment": "left",
+                    "displayName": "AD Spend"
+                  },
+                  {
+                    "fieldName": "gross_margin_pct",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 2
+                      },
+                      "hideGroupSeparator": true
+                    },
+                    "contentAlignment": "left",
+                    "displayName": "Margin"
+                  },
+                  {
+                    "fieldName": "roas",
+                    "displayName": "ROAS"
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 32,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "blended-roas",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1fec600a",
+                  "fields": [
+                    {
+                      "name": "blended_roas",
+                      "expression": "`blended_roas`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "<span style=\"text-align:center;display:block;\"><span style=\"font-size: 18px;\">Blended ROAS</span></span>",
+                  "fields": []
+                }
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "blended_roas"
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 8,
+            "width": 4,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}
